@@ -1,0 +1,29 @@
+seed: 42
+synthetic:
+  customers: 5000
+  transactions: 300000
+  days: 90
+  fraud_rate: 0.008
+  aml_threshold: 10000
+  noise_rate: 0.003
+  max_amount: 100000
+generation:
+  card_testing_rate: 0.25
+  takeover_rate: 0.25
+  odd_hour_rate: 0.20
+  merchant_shift_rate: 0.15
+  structuring_rate: 0.15
+model:
+  validation_days: 15
+  test_days: 15
+  alert_capacity_per_day: 50
+  review_cost: 15.0
+  missed_fraud_fixed_cost: 50.0
+  missed_fraud_amount_fraction: 0.05
+fairness:
+  acceptable_ratio_min: 0.8
+  acceptable_ratio_max: 1.25
+drift:
+  stable_threshold: 0.1
+  alert_threshold: 0.25
+  psi_bins: 10

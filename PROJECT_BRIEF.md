@@ -1,0 +1,294 @@
+# PROJECT BRIEF: Fraud & AML Alert Model with Governance
+
+You are building a complete, portfolio-grade project end to end. Read this whole file first, then build everything in it. Work autonomously: when something is unspecified, pick a sensible default, note it in the README under "Decisions", and keep going. Do not stop to ask questions unless you are truly blocked.
+
+---
+
+## 0. Who this is for and why
+
+The owner is a new grad applying to AI engineering and data science roles at Canadian banks and Big Four firms in Toronto. The project must look like real work from a bank's fraud/financial-crime analytics team:
+
+- A model that scores transactions and produces **alerts** for human analysts.
+- Alerts that are **explained**, **monitored for drift**, and **checked for fairness**.
+- Governance documentation structured around the **model lifecycle** in OSFI Guideline E-23 (Model Risk Management), which takes effect May 1, 2027: design (rationale, data, development), review, deployment, monitoring, decommission. Also model inventory entry, risk rating, and roles.
+- Data quality rules and data lineage, which Big Four data/AI practices care about.
+- An API and a simple analyst dashboard.
+
+**Hard rules**
+1. Use ONLY synthetic or public data. Never use any client, employer, or personal data. Default to a synthetic data generator written in this repo (zero licensing risk). Optionally add an adapter for a public dataset, but check and record its license in `docs/DATA_SOURCES.md` before using it, and do not download anything without noting where it came from.
+2. This is a portfolio project. Documents must say "structured around the E-23 lifecycle", never claim regulatory compliance or certification.
+3. Never invent results. Every number in README, docs, or resume bullets must come from a real run. If a number has not been measured, leave a clear `TODO` placeholder.
+4. Keep the code simple and readable. Type hints and a short docstring on every function. Clear names over clever code. Set random seeds so results are reproducible.
+
+---
+
+## 1. Tech stack (use these unless something blocks you)
+
+- Python 3.11+, managed with `uv` or `venv` + `requirements.txt` (pick one, make setup one command)
+- pandas, numpy, scikit-learn, LightGBM, SHAP, matplotlib
+- FastAPI + Pydantic for the API, SQLite for storage (via the standard `sqlite3` or SQLAlchemy)
+- Streamlit for the dashboard
+- pytest for tests, ruff for linting
+- Docker + docker-compose
+- GitHub Actions workflow that runs lint and tests
+- A `Makefile` so everything is one command: `make setup`, `make data`, `make train`, `make serve`, `make dashboard`, `make test`, `make all`
+
+---
+
+## 2. Repository layout (create exactly this, adjust only with a reason noted in README)
+
+```
+fraud-aml-alerts/
+  README.md
+  PROJECT_BRIEF.md            (this file, keep it)
+  Makefile
+  pyproject.toml / requirements.txt
+  Dockerfile
+  docker-compose.yml
+  .github/workflows/ci.yml
+  configs/
+    config.yaml               (all tunable numbers live here)
+  data/
+    raw/                      (generated or downloaded data, gitignored)
+    processed/                (gitignored)
+  src/fraudaml/
+    __init__.py
+    config.py                 (load and validate config.yaml)
+    data_generation.py        (synthetic transaction generator)
+    data_quality.py           (data quality rules + report)
+    features.py               (feature engineering)
+    rules.py                  (simple AML rules, e.g. structuring)
+    split.py                  (time-based train/validation/test split)
+    train.py                  (train, calibrate, save model + metadata)
+    threshold.py              (cost-based threshold selection)
+    explain.py                (SHAP explanations -> plain English reasons)
+    drift.py                  (PSI drift monitoring)
+    fairness.py               (group fairness metrics)
+    evaluate.py               (metrics, plots, results table)
+    registry.py               (save/load model artifacts + model card JSON)
+    api/
+      main.py                 (FastAPI app)
+      schemas.py              (Pydantic request/response models)
+      storage.py              (SQLite: alerts, decisions, audit log)
+    dashboard/
+      app.py                  (Streamlit app)
+  tests/
+    test_data_generation.py
+    test_data_quality.py
+    test_features.py
+    test_threshold.py
+    test_drift.py
+    test_fairness.py
+    test_explain.py
+    test_api.py
+  scripts/
+    check_docs_coverage.py    (fails if any public function is missing from ARCHITECTURE_EXPLAINED.md)
+    simulate_drift.py         (creates a drifted dataset to show monitoring works)
+  docs/
+    ARCHITECTURE_EXPLAINED.md (see section 8, VERY IMPORTANT)
+    MODEL_DOCUMENT.md         (E-23 lifecycle structure, see section 7)
+    DATA_QUALITY_AND_LINEAGE.md
+    DATA_DICTIONARY.md
+    DATA_SOURCES.md
+    RESULTS.md                (real metrics + charts, generated by a script)
+```
+
+---
+
+## 3. Data: synthetic transaction generator (`data_generation.py`)
+
+Generate roughly 300,000 transactions across about 5,000 customers over 90 days (configurable). Fraud rate about 0.5% to 1% (configurable). Columns (document each in `DATA_DICTIONARY.md`):
+
+- `transaction_id`, `customer_id`, `timestamp`, `amount`, `merchant_category`, `channel` (pos, online, atm, transfer), `country`, `device_id`, `is_new_device` (computed), `customer_segment` (A, B, C), `region` (e.g. four synthetic regions), `is_fraud` (label)
+
+Customers should have personal habits (typical spend, typical hours, usual country, usual devices) so "unusual for this customer" features make sense.
+
+Inject realistic fraud patterns, each labelled fraud:
+1. **Card testing:** bursts of many small online transactions within minutes.
+2. **Account takeover:** new device + foreign country + unusually large amount.
+3. **Odd-hour large purchase:** large amount at an hour the customer never uses.
+4. **Merchant shift:** sudden purchases in a category the customer never uses.
+5. **Structuring (AML flavour):** several transfers just under a configurable reporting threshold (default 10,000) in a short window. Label these `is_suspicious_aml` in a separate column and also treat them as alerts.
+
+Add a little label noise and overlap so the problem is not trivially solvable (target PR-AUC clearly below 1.0). Make `customer_segment` and `region` NOT used as model features, but keep them for the fairness check. Make the generator deterministic with a seed.
+
+Optional: `data_public_adapter.py` that loads a public fraud dataset and maps columns to the same schema, only after recording the license in `docs/DATA_SOURCES.md`.
+
+---
+
+## 4. Data quality rules (`data_quality.py`)
+
+Implement rules as small functions that each return pass/fail, a count of bad rows, and examples. Run them on raw data before training and in the API before scoring. Rules:
+
+- Completeness: required columns have no nulls
+- Uniqueness: `transaction_id` is unique
+- Validity: amount > 0 and below a configurable max; timestamp in range and parseable; channel and merchant_category in allowed sets
+- Consistency: country codes valid; customer_id format valid
+- Timeliness: no future-dated transactions
+- Referential: every `customer_id` exists in the customer table (generate one)
+
+Produce a `data_quality_report.json` and a readable Markdown summary. If a critical rule fails, training stops with a clear message. Document each rule in `DATA_QUALITY_AND_LINEAGE.md`.
+
+---
+
+## 5. Modelling
+
+**Features (`features.py`)**: use only information available at scoring time. No leakage. Per-customer rolling features computed with strictly past data:
+- amount versus customer's usual amount (z-score or ratio)
+- number of transactions in last 10 minutes, 1 hour, 24 hours (velocity)
+- time since last transaction
+- is_new_device, is_foreign_country, is_new_merchant_category
+- hour of day, day of week, is_night
+- structuring-rule flags from `rules.py`
+
+**Split (`split.py`)**: time-based, never random. Example: first 60 days train, next 15 validation, last 15 test. Assert no customer-time leakage.
+
+**Model (`train.py`)**: LightGBM with class weighting or `scale_pos_weight`. Compare against a logistic regression baseline and a simple rules-only baseline. Calibrate probabilities (isotonic or Platt) on the validation set. Metrics: PR-AUC (main), recall at fixed alert volume, precision at k. Do NOT report accuracy as a headline metric and explain why in the README.
+
+**Cost-based threshold (`threshold.py`)**: the heart of the project.
+- Cost of a false alert = analyst review cost (config default 15 currency units).
+- Cost of a missed fraud = the transaction amount (or a configurable fraction) plus a fixed handling cost.
+- Cost of a true alert = review cost (the fraud is stopped).
+- Sweep thresholds on the validation set, compute expected total cost, pick the minimum.
+- Also support an **analyst capacity constraint**: at most N alerts per day. Show both results and explain the trade-off.
+- Plot cost versus threshold and mark the chosen point. Save the chosen threshold in the model metadata.
+
+---
+
+## 6. Explainability, drift, fairness
+
+**`explain.py`**: SHAP TreeExplainer. For each alert return the top 5 features pushing the score up, each translated to plain English using a mapping table, e.g. "Amount is 8x higher than this customer's usual", "First time this device was used", "6 transactions in the last 10 minutes". Also produce a global importance plot. Test that explanations sum sensibly and never crash on edge cases.
+
+**`drift.py`**: Population Stability Index (PSI) per feature and for the score distribution, comparing a reference window (training) to a current window. Thresholds (config): PSI < 0.1 stable, 0.1 to 0.25 watch, > 0.25 alert. `scripts/simulate_drift.py` creates a drifted dataset (e.g. higher amounts, new country mix) so the dashboard and tests can show drift being detected. Also track alert rate over time.
+
+**`fairness.py`**: using `customer_segment` and `region` (not model features), compute per group: alert rate, false positive rate, true positive rate (recall), and the ratio of each group's rate to the best-off group. Flag ratios outside a configurable band (default 0.8 to 1.25). Write a short plain-English finding. Explain clearly in docs that this synthetic check demonstrates the method, and real fairness work needs real governance decisions.
+
+---
+
+## 7. Governance documents
+
+**`docs/MODEL_DOCUMENT.md`** is structured around the E-23 model lifecycle. Use these sections and fill them with REAL details from this project:
+
+1. Model identification and **inventory entry** (name, version, purpose, owner/developer/reviewer/user roles with placeholders, status, date)
+2. **Risk rating** with reasoning (impact, complexity, data, explainability, third-party components), state the assigned tier and why
+3. **Design:** rationale, intended use and out-of-scope use, data (sources, quality rules, known limits), methodology, assumptions
+4. **Development:** features, training procedure, baselines, calibration, threshold method, metrics
+5. **Review/validation:** independent-style checks (a checklist the reviewer would run, which tests cover each point), limitations found, sensitivity checks
+6. **Deployment:** how it is served, version pinning, rollback, human-in-the-loop (analysts make final decisions), audit logging
+7. **Monitoring:** drift, performance, fairness, alert volume, triggers and who is notified, review frequency
+8. **Decommission:** conditions for retiring the model and what to archive
+9. **Explainability** and **limitations**
+10. Change log
+
+Add a clear note at the top: portfolio project, structured around OSFI E-23, not a compliance claim.
+
+**`docs/DATA_QUALITY_AND_LINEAGE.md`**: every data quality rule, its purpose, and where it runs; a **lineage** section with a Mermaid diagram: source/generator -> raw -> quality checks -> features -> train/validation/test -> model -> API -> alerts -> dashboard -> analyst decisions -> feedback. Include a table of each dataset/table, its owner (placeholder), refresh, and downstream uses.
+
+---
+
+## 8. THE ARCHITECTURE EXPLAINER (VERY IMPORTANT)
+
+Create `docs/ARCHITECTURE_EXPLAINED.md`. Write it AFTER the code is final, so it matches the real code. It must be understandable by a smart 10-year-old with no technical background, yet complete enough that a developer could rebuild the system from it. Rules:
+
+1. **Start with a story** using one analogy for the whole system (for example: a school lunchroom monitor who watches every purchase, flags the strange ones, and a teacher who makes the final call). Keep the analogy consistent throughout and map each part of the system to a character or job in it.
+2. **The big picture in one page:** a diagram (ASCII or Mermaid) and 5 simple sentences.
+3. **The journey of one transaction,** step by step, from "someone swipes a card" to "an analyst clicks Confirm", with a plain explanation at each step and which file does that step.
+4. **A glossary** of every technical word used (fraud, alert, model, feature, class imbalance, threshold, SHAP, drift, PSI, fairness, API, calibration, false positive, etc.), each explained in one or two simple sentences with a real-life example.
+5. **Folder and file map:** every file in the repo, one plain sentence each.
+6. **Every function, in detail.** For EVERY public function and class method in `src/` and `scripts/`, include an entry with:
+   - Name and file
+   - "In plain English:" what it does, as if explaining to a 10-year-old
+   - "Why it exists:" what would go wrong without it
+   - Inputs and outputs (with simple examples of values)
+   - What calls it and what it calls
+   - One tiny worked example when helpful
+   Group entries by file in the same order the data flows.
+7. **How the pieces talk to each other:** API endpoints and what each one does with example requests and responses; how the dashboard uses the API; what gets stored in the database and why (audit log, analyst decisions).
+8. **How the money logic works:** a step-by-step walkthrough of the cost-based threshold using a tiny made-up example with real arithmetic.
+9. **How we know it is fair, safe, and still working:** plain explanations of explainability, drift, fairness, data quality, and human-in-the-loop.
+10. **"What could go wrong?"** list: at least 8 honest limitations and failure cases.
+11. **"How to run it"** in numbered steps, copy-pasteable.
+
+Then implement `scripts/check_docs_coverage.py`: it scans `src/` and `scripts/` for public functions and class methods and FAILS (non-zero exit) if any is missing from `ARCHITECTURE_EXPLAINED.md`. Run it in CI and `make test`. This guarantees the explainer stays complete.
+
+---
+
+## 9. API (`src/fraudaml/api/`)
+
+FastAPI with Pydantic validation and these endpoints:
+
+- `GET /health`: status and model version
+- `GET /model-info`: model card summary (version, threshold, training date, metrics)
+- `POST /score`: one transaction -> `{score, is_alert, threshold, top_reasons[], model_version, request_id}`
+- `POST /score/batch`: list of transactions
+- `GET /alerts`: open alerts, sorted by score, with filters
+- `POST /alerts/{id}/decision`: analyst decision (confirmed_fraud, false_positive, escalate) plus optional note
+- `GET /monitoring/summary`: latest drift, alert rate, fairness snapshot
+
+Governance touches: every scoring call writes an **audit log** row (request id, timestamp, model version, hash of inputs, score, decision) to SQLite. Run data quality checks on incoming requests and return clear 422 errors. Never log raw sensitive fields beyond what the synthetic schema needs. Analyst decisions are stored and exposed for retraining/feedback analysis.
+
+---
+
+## 10. Dashboard (`src/fraudaml/dashboard/app.py`)
+
+Streamlit app with tabs:
+1. **Alert queue:** table sorted by risk, filters, click a row to see details
+2. **Alert detail:** transaction info, score, top reasons as a bar chart, customer's recent history, Confirm / False positive / Escalate buttons that call the API
+3. **Cost and threshold:** the cost-versus-threshold curve and the chosen threshold, with a slider that shows how cost and alert volume change (explain it is a what-if view)
+4. **Monitoring:** PSI per feature, score drift, alert rate over time, with green/amber/red status
+5. **Fairness:** group metrics table and the flagged ratios
+6. **About:** short description and link to the model document
+
+---
+
+## 11. Testing and quality
+
+- Unit tests for each module (see layout). Include tests for: no label leakage in features, time split ordering, PSI of identical data is about 0, PSI detects a shifted distribution, cost threshold picks the expected minimum on a toy example, fairness ratios computed correctly on a toy example, API validation errors, audit rows written.
+- Aim for meaningful coverage of core logic rather than a vanity number. Report the coverage in the README.
+- `ruff` clean. CI runs lint + tests + docs coverage check.
+- Docker: `docker compose up` starts API and dashboard.
+
+---
+
+## 12. Build order (do these milestones in order; run tests and commit after each)
+
+- **M0:** repo skeleton, config, Makefile, CI, lint
+- **M1:** synthetic data generator + tests
+- **M2:** data quality rules + report + tests
+- **M3:** features + split + leakage tests
+- **M4:** baselines + LightGBM + calibration + evaluation + RESULTS charts
+- **M5:** cost-based threshold + capacity option + tests
+- **M6:** SHAP explanations + tests
+- **M7:** drift monitoring + simulate_drift script + tests
+- **M8:** fairness check + tests
+- **M9:** API + storage + audit log + tests
+- **M10:** dashboard
+- **M11:** governance docs (MODEL_DOCUMENT, DATA_QUALITY_AND_LINEAGE, DATA_DICTIONARY, DATA_SOURCES)
+- **M12:** ARCHITECTURE_EXPLAINED.md + docs coverage check
+- **M13:** Docker, README polish, final full run
+
+---
+
+## 13. README requirements
+
+Include: one-paragraph problem statement, an architecture diagram, quick start (`make setup && make all`), a results table with REAL numbers, screenshots placeholders (or real screenshots if you can generate them), "Decisions" section for defaults you chose, limitations, and links to every doc. Also add a section titled **"Resume bullets (fill from real results)"** with 3 to 4 draft bullets that use only numbers from `RESULTS.md`. Leave `TODO` where a number is not measured.
+
+---
+
+## 14. Definition of done (check every box before finishing)
+
+- [ ] `make setup && make all` works from a clean clone
+- [ ] Tests, lint, and docs coverage check all pass
+- [ ] Model beats both baselines on PR-AUC on the held-out test period (if not, report honestly and explain)
+- [ ] Cost-based threshold chosen and plotted; capacity-constrained alternative shown
+- [ ] Every alert has plain-English reasons
+- [ ] Drift simulation visibly triggers amber/red in the dashboard
+- [ ] Fairness table produced with flagged ratios
+- [ ] API endpoints work; audit log rows written; analyst decisions stored
+- [ ] Dashboard runs with all 6 tabs
+- [ ] MODEL_DOCUMENT.md follows the E-23 lifecycle structure with real content and the "not a compliance claim" note
+- [ ] DATA_QUALITY_AND_LINEAGE.md has the Mermaid lineage diagram
+- [ ] ARCHITECTURE_EXPLAINED.md covers every public function in 10-year-old language and passes the coverage check
+- [ ] No real or client data anywhere; data sources and licenses recorded
+
+When finished, print: (1) the exact commands to run everything, (2) the final metrics table, (3) a list of any decisions or shortcuts you took, and (4) anything the owner must still fill in (TODO placeholders).
