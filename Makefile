@@ -7,7 +7,7 @@ setup:
 	.venv/Scripts/python -m pip install -e .
 
 data:
-	.venv/Scripts/python scripts/run_pipeline.py --step data
+	.venv/Scripts/python scripts/generate_data.py
 
 train:
 	.venv/Scripts/python scripts/run_pipeline.py --step train
