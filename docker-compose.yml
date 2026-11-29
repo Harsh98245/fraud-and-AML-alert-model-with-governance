@@ -1,0 +1,23 @@
+services:
+  api:
+    build: .
+    ports:
+      - "${PORT:-8000}:${PORT:-8000}"
+    environment:
+      HOST: 0.0.0.0
+      PORT: ${PORT:-8000}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///data/alerts.db}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8501}
+    volumes:
+      - ./data:/app/data
+      - ./artifacts:/app/artifacts
+  dashboard:
+    build: .
+    command: python -m streamlit run src/fraudaml/dashboard/app.py --server.address 0.0.0.0 --server.port 8501
+    ports:
+      - "8501:8501"
+    environment:
+      DASHBOARD_API_URL: http://api:${PORT:-8000}
+    depends_on:
+      api:
+        condition: service_healthy
