@@ -1,5 +1,3 @@
-import pandas as pd
-
 from fraudaml.config import load_config
 from fraudaml.data_generation import generate_synthetic_data
 
