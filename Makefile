@@ -10,7 +10,7 @@ data:
 	.venv/Scripts/python scripts/generate_data.py
 
 train:
-	.venv/Scripts/python scripts/run_pipeline.py --step train
+	.venv/Scripts/python scripts/run_full_pipeline.py
 
 serve:
 	.venv/Scripts/python -m uvicorn fraudaml.api.main:app --reload --host 0.0.0.0 --port 8000
@@ -28,4 +28,4 @@ test:
 	.venv/Scripts/python -m pytest
 	.venv/Scripts/python scripts/check_docs_coverage.py
 
-all: data train test
+all: data train test docs
