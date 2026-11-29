@@ -19,6 +19,31 @@ flowchart LR
 
 ## Quick start
 
+### Windows PowerShell (no Make required)
+
+```powershell
+.\setup.bat
+.\all.bat
+.\serve.bat
+```
+
+In another terminal:
+
+```powershell
+.\dashboard.bat
+```
+
+PowerShell script alternatives are available:
+
+```powershell
+.\scripts\project.ps1 setup
+.\scripts\project.ps1 all
+.\scripts\project.ps1 serve
+.\scripts\project.ps1 dashboard
+```
+
+### macOS/Linux or environments with Make
+
 ```bash
 make setup
 make all
