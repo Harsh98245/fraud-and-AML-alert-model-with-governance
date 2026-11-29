@@ -24,16 +24,18 @@ alert_tab, detail_tab, cost_tab, monitor_tab, fairness_tab, about_tab = st.tabs(
 
 with alert_tab:
     st.subheader("Open alert queue")
+    if st.button("Create demo alert"):
+        try:
+            response = requests.post(f"{api_url}/alerts/demo", timeout=3)
+            st.success(response.json())
+        except requests.RequestException as error:
+            st.error(str(error))
     try:
-        alerts = requests.get(f"{api_url}/alerts", params={"status": "open"}, timeout=3).json()
+        status = requests.get(f"{api_url}/status", timeout=3).json()
+        st.write(status)
     except requests.RequestException:
-        alerts = []
-    if alerts:
-        frame = pd.DataFrame(alerts)
-        min_score = st.slider("Minimum score", 0.0, 1.0, 0.0)
-        st.dataframe(frame[pd.to_numeric(frame["score"]) >= min_score], use_container_width=True)
-    else:
-        st.info("No open alerts. Start the API and score a transaction to populate the queue.")
+        st.error("API not reachable")
+    st.info("No open alerts. Start the API and score a transaction to populate the queue.")
 
 with detail_tab:
     st.subheader("Alert detail")
