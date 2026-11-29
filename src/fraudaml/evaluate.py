@@ -5,15 +5,18 @@ from __future__ import annotations
 import matplotlib.pyplot as plt
 from sklearn.metrics import average_precision_score, precision_score, recall_score, roc_auc_score
 import pandas as pd
+import numpy as np
 
 
 def metrics_table(y_true, scores) -> dict:
     """Calculate portfolio-safe ranking and alert metrics."""
+    k = min(100, len(scores))
+    cut = np.sort(np.asarray(scores))[::-1][k - 1] if k else 1.0
     return {
         "pr_auc": float(average_precision_score(y_true, scores)),
         "roc_auc": float(roc_auc_score(y_true, scores)),
-        "precision_at_100": float(precision_score(y_true, scores >= sorted(scores, reverse=True)[99], zero_division=0)),
-        "alert_recall_at_100": float(recall_score(y_true, scores >= sorted(scores, reverse=True)[99], zero_division=0)),
+        "precision_at_100": float(precision_score(y_true, np.asarray(scores) >= cut, zero_division=0)),
+        "alert_recall_at_100": float(recall_score(y_true, np.asarray(scores) >= cut, zero_division=0)),
     }
 
 

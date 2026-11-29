@@ -2,20 +2,12 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
-import joblib
 import numpy as np
 import pandas as pd
 from lightgbm import LGBMClassifier
-from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-
-from fraudaml.features import FEATURE_COLUMNS
-from fraudaml.evaluate import metrics_table
 
 
 def train_baselines(train_x: pd.DataFrame, train_y: pd.Series, validation_x: pd.DataFrame, validation_y: pd.Series) -> dict:
@@ -30,10 +22,10 @@ def train_baselines(train_x: pd.DataFrame, train_y: pd.Series, validation_x: pd.
     }
 
 
-def calibrate(scores: np.ndarray, y_true: np.ndarray) -> IsotonicRegression:
-    """Fit isotonic calibration on validation probabilities."""
-    calibrator = IsotonicRegression(out_of_bounds="clip")
-    calibrator.fit(scores, y_true)
+def calibrate(scores: np.ndarray, y_true: np.ndarray) -> LogisticRegression:
+    """Fit Platt calibration on validation probabilities."""
+    calibrator = LogisticRegression(max_iter=300, random_state=42)
+    calibrator.fit(np.asarray(scores).reshape(-1, 1), y_true)
     return calibrator
 
 

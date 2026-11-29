@@ -9,8 +9,7 @@ import pandas as pd
 def sweep_thresholds(y_true: np.ndarray, scores: np.ndarray, amounts: np.ndarray, review_cost: float, missed_fraction: float, fixed_cost: float) -> pd.DataFrame:
     """Calculate expected cost for many thresholds."""
     rows = []
-    thresholds = np.unique(np.clip(scores, 1e-9, 1 - 1e-9))[::max(1, len(scores) // 500)]
-    thresholds = np.unique(np.concatenate([[0.0], thresholds, [1.0]]))
+    thresholds = np.linspace(0.0, 1.0, 101)
     for threshold in thresholds:
         predicted = scores >= threshold
         false_alert = predicted & (y_true == 0)
